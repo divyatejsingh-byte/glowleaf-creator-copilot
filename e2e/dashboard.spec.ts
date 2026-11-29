@@ -65,9 +65,9 @@ test('kill switch toggles with a reason and shows a banner', async ({ page }) =>
   await expect(page.getByText(/Automation is PAUSED/)).toBeHidden();
 });
 
-test('live mode without credentials is refused (no campaign created)', async ({ page }) => {
+test('live mode without Gmail credentials on the server shows a clear configuration error (no campaign created)', async ({ page }) => {
   await page.goto('/');
   await page.locator('select').selectOption('live');
   await page.locator('input[type=file]').setInputFiles({ name: 'ok.xlsx', mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', buffer: await workbook(false) });
-  await expect(page.getByText(/Manager auth is not configured|Unauthorized/)).toBeVisible();
+  await expect(page.getByText(/Live mode requires Gmail OAuth credentials/)).toBeVisible();
 });

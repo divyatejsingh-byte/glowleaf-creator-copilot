@@ -124,3 +124,11 @@ Run against real services using Gemini (no Anthropic key). Secrets live only in 
 - `/api/health` still reports `classifier: heuristic`; cosmetic (it ignores Gemini).
 - Test campaigns (SMK-001 completed, SMK-002 completed/opt-out, SMK-003 unsent) remain in the dev Supabase project; delete when done.
 - Lesson from the live run: `scripts/db-smoke.ts` wrote an opt-out for `smoke5@example.test` into the *live* suppression list (it runs in live mode). Suppression list was cleared; the script should clean `suppression` too.
+
+---
+
+# Addendum — authentication removed (2026-11-29)
+
+By owner decision, the manager API key and every `requireManager` check were removed from the backend and dashboard so any visitor or evaluator has immediate access to all features (`MANAGER_API_KEY` / `MANAGER_EMAILS` and the auth-failure lockout no longer exist). Rate limits, size limits, `confirm_live`, the kill switch and evaluation-mode isolation remain; `/api/cron/tick` keeps `CRON_SECRET`.
+
+**Consequence (accepted risk):** on any deployment with Gmail connected, an anonymous visitor can launch live campaigns (sending real email from the connected mailbox to arbitrary addresses), read live campaign data, resolve escalations, and pause or resume live automation. Items 2 and 3 under "Remaining security risks" and the manager-auth lines in the earlier table are superseded by this decision. Mitigations if this is ever undesirable: restore auth, restrict live recipients to an allowlist, or disconnect Gmail from the deployed environment.

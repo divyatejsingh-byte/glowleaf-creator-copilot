@@ -13,7 +13,7 @@ npm run build
 |---|---|---|---|
 | `evaluation` | mock (never sent) | heuristic, or per-reply `classification` fixture | public, no login, idempotent via `run_key` |
 | `demo` | mock | heuristic | `POST /api/demo` — 14 fictional creators, every branch |
-| `live` | Gmail API | Claude (+ Langfuse) | manager-only (`x-api-key` = `MANAGER_API_KEY`, or Supabase JWT); launch needs `confirm_live:true` |
+| `live` | Gmail API | Claude (+ Langfuse) | no login: open to any visitor; launch needs an explicit `confirm_live:true` |
 
 All three run the **same** `CampaignService` + `negotiation.ts`; only adapters differ.
 
@@ -45,3 +45,7 @@ All three run the **same** `CampaignService` + `negotiation.ts`; only adapters d
 - No Playwright e2e; shadcn/ui and Recharts were not added (plain Tailwind UI). Manager login UI is an API-key field, not a Supabase sign-in page.
 - Manager replies by email to `ESCALATION [INV-XXX]` are not parsed; resolve via dashboard/API.
 - Concurrency lock is per process; cross-instance safety relies on DB idempotency keys, not row-level locking.
+
+## Access model (no authentication)
+All endpoints and the dashboard are open: there is no manager key or login. Remaining safeguards: per-IP rate limits, request/row size caps, the explicit `confirm_live` step before any real email is sent, the pause switch, and simulation-only isolation for `/api/evaluate`. `/api/cron/tick` keeps its own `CRON_SECRET` (it is for Vercel Cron, not users).
+**Anyone who can reach a deployment that has Gmail connected can send email from that mailbox.** Only deploy live mode publicly if that is acceptable.

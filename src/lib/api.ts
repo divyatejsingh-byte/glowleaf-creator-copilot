@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { AuthError, requireManager } from './auth';
 import { fromJson, parseWorkbook, type RawInput } from './engine/parse-input';
-import { guard, limits, noteAuthFailure } from './security';
+import { guard, limits } from './security';
+import { ConfigError } from './adapters/email/errors';
 import { CampaignService, depsFor, HttpError } from './services/campaign-service';
 import type { ScriptedReply } from './services/scenario';
 import { getSimStore, getStore } from './store';
@@ -15,26 +15,22 @@ export async function handle(req: Request, fn: () => Promise<Response>, opts: { 
     guard(req, opts);
     return await fn();
   } catch (e) {
-    if (e instanceof AuthError) { noteAuthFailure(req); return json({ error: e.message }, 401); }
+    if (e instanceof ConfigError) return json({ error: e.message }, 503);
     if (e instanceof HttpError) return json({ error: e.message }, e.status);
     console.error('[api]', e);
     return json({ error: 'Internal error' }, 500); // never leak internals / secrets to the public
   }
 }
 
-/**
- * Locate a campaign. Simulated campaigns live ONLY in the dedicated sim store and are public.
- * Live campaigns live ONLY in the live store and require manager auth (always strict).
- */
-export async function serviceForCampaign(id: string, req: Request) {
+/** Locate a campaign: simulated ones live ONLY in the dedicated sim store, live ones ONLY in the live store. */
+export async function serviceForCampaign(id: string, _req?: Request) {
   if (await getSimStore().getCampaign(id)) {
     const c = (await getSimStore().getCampaign(id))!.campaign;
-    return { svc: new CampaignService(depsFor(c.execution_mode)), mode: c.execution_mode, actor: 'public' };
+    return { svc: new CampaignService(depsFor(c.execution_mode)), mode: c.execution_mode, actor: 'sandbox-operator' };
   }
-  const actor = await requireManager(req, true);
   const c = (await getStore().getCampaign(id))?.campaign;
   if (!c) throw new HttpError(404, `Campaign ${id} not found`);
-  return { svc: new CampaignService(depsFor(c.execution_mode)), mode: c.execution_mode, actor };
+  return { svc: new CampaignService(depsFor(c.execution_mode)), mode: c.execution_mode, actor: 'live-operator' };
 }
 
 export interface CreateRequest {

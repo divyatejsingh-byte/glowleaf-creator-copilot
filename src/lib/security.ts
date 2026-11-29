@@ -7,7 +7,6 @@ const MAX_KEYS = 10_000;
 export const limits = () => ({
   perMinute: Number(process.env.RATE_LIMIT_PER_MIN ?? 60),
   heavyPerMinute: Number(process.env.RATE_LIMIT_HEAVY_PER_MIN ?? 20),
-  authFailPerMinute: Number(process.env.RATE_LIMIT_AUTHFAIL_PER_MIN ?? 10),
   maxBodyBytes: Number(process.env.MAX_BODY_BYTES ?? 2 * 1024 * 1024),
   maxRows: Number(process.env.MAX_ROWS ?? 1000),
   maxReplies: Number(process.env.MAX_REPLIES ?? 2000),
@@ -30,17 +29,9 @@ export function rateLimit(key: string, max: number, windowMs = 60_000, now = Dat
   buckets.set(key, hits);
 }
 
-export const noteAuthFailure = (req: Request) => {
-  try { rateLimit(`authfail:${clientIp(req)}`, limits().authFailPerMinute); } catch { /* the next request will be refused */ }
-};
-
 export function guard(req: Request, opts: { heavy?: boolean } = {}) {
   const ip = clientIp(req);
   const l = limits();
-  // Refuse clients that have been failing auth.
-  if ((buckets.get(`authfail:${ip}`) ?? []).filter((t) => Date.now() - t < 60_000).length >= l.authFailPerMinute) {
-    throw new HttpError(429, 'Too many failed authentication attempts');
-  }
   rateLimit(`${opts.heavy ? 'heavy' : 'all'}:${ip}`, opts.heavy ? l.heavyPerMinute : l.perMinute);
   const len = Number(req.headers.get('content-length') ?? 0);
   if (len > l.maxBodyBytes) throw new HttpError(413, `Request body too large (max ${l.maxBodyBytes} bytes)`);

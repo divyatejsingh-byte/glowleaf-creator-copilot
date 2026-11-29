@@ -1,6 +1,6 @@
 'use client';
 
-import { AlertTriangle, Check, CheckCircle2, Copy, FileSpreadsheet, FlaskConical, Hourglass, KeyRound, Leaf, Mail, Octagon, Play, RefreshCw, ShieldCheck, Sparkles, Upload, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Copy, FileSpreadsheet, FlaskConical, Hourglass, Leaf, Mail, Octagon, Play, RefreshCw, ShieldCheck, Sparkles, Upload, Users, Wallet } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -40,7 +40,6 @@ function Kpi({ icon: Icon, title, value, hint }: { icon: any; title: string; val
 }
 
 export default function Dashboard() {
-  const [apiKey, setApiKey] = useState('');
   const [mode, setMode] = useState<'evaluation' | 'live'>('evaluation');
   const [workflow, setWorkflow] = useState<Workflow>('demo');
   const [data, setData] = useState<View | null>(null);
@@ -54,17 +53,15 @@ export default function Dashboard() {
   // Set the value on the DOM node (not as rendered children) so the report is selectable/copyable but is not duplicated as page text.
   useEffect(() => { if (summaryRef.current) summaryRef.current.value = data?.summary_text ?? ''; }, [data, tab]);
 
-  const headers = useCallback((): Record<string, string> => (apiKey ? { 'x-api-key': apiKey } : {}), [apiKey]);
-  useEffect(() => { try { setApiKey(localStorage.getItem('glow_key') ?? ''); } catch { /* ignore */ } }, []);
   useEffect(() => { fetch('/api/health').then((r) => r.json()).then(setHealth).catch(() => setHealth({ ok: false })); }, []);
   const scope = mode === 'live' ? 'live' : 'simulated';
-  const loadKs = useCallback(async () => { try { setKs((await (await fetch(`/api/kill-switch?scope=${scope}`, { headers: apiKey ? { 'x-api-key': apiKey } : {} })).json()).state); } catch { /* ignore */ } }, [scope, apiKey]);
+  const loadKs = useCallback(async () => { try { setKs((await (await fetch(`/api/kill-switch?scope=${scope}`)).json()).state); } catch { /* ignore */ } }, [scope]);
   useEffect(() => { void loadKs(); }, [loadKs]);
 
   async function call(url: string, init?: RequestInit) {
     setBusy(true);
     try {
-      const res = await fetch(url, { ...init, headers: { ...(init?.headers as object), ...headers() } });
+      const res = await fetch(url, init);
       const j = await res.json();
       if (res.status === 422) { setErrors({ ...j, kind: 'validation' }); setData(null); } else if (!res.ok) { setErrors({ kind: 'request', errors: [{ message: j.error }] }); } else { setErrors(null); setData(j); setTab('invites'); }
       return j;
@@ -86,7 +83,7 @@ export default function Dashboard() {
   const resolve = (invite_id: string, decision: string) =>
     call(`/api/campaigns/${data.campaign_id}/escalations`, { method: 'POST', body: JSON.stringify({ invite_id, decision }) });
   const connectGmail = async () => {
-    const res = await fetch('/api/gmail/connect', { headers: headers() });
+    const res = await fetch('/api/gmail/connect');
     const j = await res.json();
     if (res.ok && j.url) window.location.href = j.url; else alert(j.error ?? 'Could not start Gmail connect');
   };
@@ -94,7 +91,7 @@ export default function Dashboard() {
     const paused = !ks?.paused;
     const reason = prompt(paused ? 'Reason for pausing all automation?' : 'Reason for resuming?') ?? '';
     if (!reason) return;
-    const res = await fetch(`/api/kill-switch?scope=${scope}`, { method: 'POST', headers: { 'content-type': 'application/json', ...headers() }, body: JSON.stringify({ paused, reason }) });
+    const res = await fetch(`/api/kill-switch?scope=${scope}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ paused, reason }) });
     if (res.ok) setKs((await res.json()).state); else alert('Not authorised or invalid request');
   };
   const copySummary = async () => {
@@ -176,7 +173,7 @@ export default function Dashboard() {
               Mode
               <select value={mode} onChange={(e) => setMode(e.target.value as any)} className="rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-sm text-stone-900 focus:border-[#1B4332] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20">
                 <option value="evaluation">Simulated (no real email)</option>
-                <option value="live">Live Gmail (manager only)</option>
+                <option value="live">Live Gmail</option>
               </select>
             </label>
           </div>
@@ -203,18 +200,10 @@ export default function Dashboard() {
               </label>
             </div>
 
-            <div className={`${workflow === 'live' ? 'grid' : 'hidden'} gap-6 md:grid-cols-2`}>
-              <div>
-                <h2 className="flex items-center gap-2 text-base font-semibold"><KeyRound size={16} className="text-[#1B4332]" /> Manager API key</h2>
-                <p className="mt-1 text-sm text-stone-500">Only needed for live mode. Stored in this browser only; sent as a header, never embedded in the app.</p>
-                <input type="password" value={apiKey} placeholder="paste manager key" onChange={(e) => { setApiKey(e.target.value); try { localStorage.setItem('glow_key', e.target.value); } catch { /* ignore */ } }}
-                  className="mt-3 w-full rounded-lg border border-stone-300 bg-white px-3 py-2 text-sm focus:border-[#1B4332] focus:outline-none focus:ring-2 focus:ring-[#1B4332]/20" />
-              </div>
-              <div>
-                <h2 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={16} className="text-[#1B4332]" /> Gmail connection</h2>
-                <p className="mt-1 text-sm text-stone-500">Grant send and read-only access once. Live campaigns still need an explicit launch confirmation.</p>
-                <button onClick={connectGmail} className={`mt-3 inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold shadow-sm ${FOREST}`}><Mail size={15} /> Connect Gmail</button>
-              </div>
+            <div className={workflow === 'live' ? 'block' : 'hidden'}>
+              <h2 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={16} className="text-[#1B4332]" /> Gmail connection</h2>
+              <p className="mt-1 max-w-2xl text-sm text-stone-500">Grant send and read-only access once. Choose <b>Live Gmail</b> in the Mode menu, then upload a workbook on the Upload tab. Live campaigns still need an explicit launch confirmation before any real email is sent.</p>
+              <button onClick={connectGmail} className={`mt-4 inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold shadow-sm ${FOREST}`}><Mail size={15} /> Connect Gmail</button>
             </div>
           </div>
         </section>

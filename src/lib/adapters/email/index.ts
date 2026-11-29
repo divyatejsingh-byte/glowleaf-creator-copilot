@@ -1,5 +1,6 @@
 import { hasGmail } from '../../config';
 import type { ExecutionMode } from '../../types';
+import { ConfigError } from './errors';
 import { GmailAdapter } from './gmail';
 
 export interface OutboundEmail { to: string; subject: string; body: string; threadId?: string | null }
@@ -27,7 +28,7 @@ export class MockEmailAdapter implements EmailAdapter {
 
 export function makeEmailAdapter(mode: ExecutionMode): EmailAdapter {
   if (mode === 'live') {
-    if (!hasGmail()) throw new Error('Live mode requires Gmail OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)');
+    if (!hasGmail()) throw new ConfigError('Live mode requires Gmail OAuth credentials (GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET)');
     return new GmailAdapter();
   }
   return new MockEmailAdapter();

@@ -1,5 +1,4 @@
 import { handle, handleHeavy, json, parseCreateRequest } from '@/lib/api';
-import { requireManager } from '@/lib/auth';
 import { CampaignService, depsFor } from '@/lib/services/campaign-service';
 import { runScenario } from '@/lib/services/scenario';
 import { view } from '@/lib/services/view';
@@ -8,19 +7,17 @@ import { getSimStore, getStore } from '@/lib/store';
 export const runtime = 'nodejs';
 export const maxDuration = 60;
 
-/** Manager-only listing (live and simulated). The public has no way to enumerate campaigns. */
+/** Lists live and simulated campaigns. */
 export async function GET(req: Request) {
   return handle(req, async () => {
-    await requireManager(req, true);
     return json({ campaigns: [...(await getStore().listCampaigns()), ...(await getSimStore().listCampaigns())] });
   });
 }
 
-/** Create a campaign (validates the whole file first). Live mode: manager-only; nothing is sent until /launch with confirm_live. */
+/** Create a campaign (validates the whole file first). Live mode: nothing is sent until /launch with confirm_live. */
 export async function POST(req: Request) {
   return handleHeavy(req, async () => {
     const r = await parseCreateRequest(req, 'evaluation');
-    if (r.mode === 'live') await requireManager(req, true);
     const svc = new CampaignService(depsFor(r.mode));
     // Scripted replies only make sense for simulated modes; live replies arrive via Gmail.
     if (r.mode !== 'live' && (r.replies.length > 0 || r.launch)) {

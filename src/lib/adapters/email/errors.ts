@@ -2,3 +2,6 @@
 export class DeliveryUncertainError extends Error {
   readonly uncertain = true;
 }
+
+/** Missing/invalid deployment configuration (surfaced to the client as HTTP 503 with an actionable message). */
+export class ConfigError extends Error {}

@@ -11,6 +11,7 @@ export default defineConfig({
     url: 'http://localhost:3112/api/health',
     reuseExistingServer: false,
     timeout: 60_000,
-    env: { RATE_LIMIT_HEAVY_PER_MIN: '1000', RATE_LIMIT_PER_MIN: '10000' },
+    // Hermetic: blank the real service credentials (empty values are not overridden by .env.local) so e2e never touches Supabase or Gmail.
+    env: { RATE_LIMIT_HEAVY_PER_MIN: '1000', RATE_LIMIT_PER_MIN: '10000', GOOGLE_CLIENT_ID: '', GOOGLE_CLIENT_SECRET: '', NEXT_PUBLIC_SUPABASE_URL: '', SUPABASE_SERVICE_ROLE_KEY: '', GEMINI_API_KEY: '', LANGFUSE_PUBLIC_KEY: '', LANGFUSE_SECRET_KEY: '' },
   },
 });
