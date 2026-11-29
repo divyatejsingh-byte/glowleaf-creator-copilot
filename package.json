@@ -1,0 +1,46 @@
+{
+  "name": "glowleaf-creator-copilot",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint src tests evals scripts",
+    "test": "vitest run",
+    "test:unit": "vitest run tests/rules.test.ts tests/summary.test.ts tests/validation.test.ts tests/negotiation.test.ts tests/evals.test.ts",
+    "test:integration": "vitest run tests/policy-delivery.test.ts tests/isolation.test.ts tests/observability.test.ts",
+    "test:security": "vitest run tests/security.test.ts",
+    "test:db": "vitest run tests/db.test.ts",
+    "test:e2e": "playwright test",
+    "evals": "tsx scripts/run-evals.ts"
+  },
+  "dependencies": {
+    "@anthropic-ai/sdk": "^1.14.0",
+    "@supabase/supabase-js": "^2.119.2",
+    "clsx": "^2.1.1",
+    "exceljs": "^4.4.0",
+    "inngest": "^4.27.0",
+    "lucide-react": "^1.83.0",
+    "next": "^15.5.29",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "zod": "^3.25.76"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@playwright/test": "^1.65.1",
+    "@types/node": "^26.6.11",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "autoprefixer": "^10.7.1",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^15.5.29",
+    "postcss": "^8.5.34",
+    "tailwindcss": "^3.4.19",
+    "tsx": "^4.23.15",
+    "typescript": "^6.0.3",
+    "vitest": "^5.1.2"
+  }
+}
