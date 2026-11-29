@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: 'Glowleaf Creator Copilot', descripti
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className="min-h-screen antialiased">{children}</body>
+      <body className="min-h-screen bg-[#FAF9F6] text-[#1C1917] antialiased">{children}</body>
     </html>
   );
 }

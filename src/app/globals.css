@@ -1,4 +1,4 @@
 @tailwind base;
 @tailwind components;
 @tailwind utilities;
-body { @apply bg-stone-50 text-stone-900; }
+body { background-color: #FAF9F6; color: #1C1917; }
