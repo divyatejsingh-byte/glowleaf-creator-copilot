@@ -1,7 +1,10 @@
 'use client';
 
-import { AlertTriangle, Check, CheckCircle2, Copy, FileSpreadsheet, FlaskConical, Hourglass, Leaf, Mail, Octagon, Play, RefreshCw, ShieldCheck, Sparkles, Upload, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Copy, Download, FileSpreadsheet, FlaskConical, Hourglass, Leaf, ListChecks, Mail, Octagon, Play, RefreshCw, ShieldCheck, Sparkles, Timer, Upload, Users, Wallet } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import InviteDrawer from '@/components/invite-drawer';
+import { downloadSample, SAMPLES, type SampleKind } from '@/lib/sample-workbooks';
+import { simReplyBody, slaSummary, timerAdvanceMs, type SimKind } from '@/lib/ui-helpers';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 type View = any;
@@ -49,21 +52,31 @@ export default function Dashboard() {
   const [tab, setTab] = useState<ResultTab>('invites');
   const [copied, setCopied] = useState(false);
   const [health, setHealth] = useState<any | null>(null);
+  const [selected, setSelected] = useState<string | null>(null);
+  const [now, setNow] = useState(() => Date.now());
   const summaryRef = useRef<HTMLTextAreaElement>(null);
   // Set the value on the DOM node (not as rendered children) so the report is selectable/copyable but is not duplicated as page text.
   useEffect(() => { if (summaryRef.current) summaryRef.current.value = data?.summary_text ?? ''; }, [data, tab]);
+
+  // Live clock for the SLA indicator (only ticks while a campaign is open and unfinished).
+  const slaRunning = !!data && !data.report_sent;
+  useEffect(() => {
+    if (!slaRunning) return;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [slaRunning]);
 
   useEffect(() => { fetch('/api/health').then((r) => r.json()).then(setHealth).catch(() => setHealth({ ok: false })); }, []);
   const scope = mode === 'live' ? 'live' : 'simulated';
   const loadKs = useCallback(async () => { try { setKs((await (await fetch(`/api/kill-switch?scope=${scope}`)).json()).state); } catch { /* ignore */ } }, [scope]);
   useEffect(() => { void loadKs(); }, [loadKs]);
 
-  async function call(url: string, init?: RequestInit) {
+  async function call(url: string, init?: RequestInit, keepView = false) {
     setBusy(true);
     try {
       const res = await fetch(url, init);
       const j = await res.json();
-      if (res.status === 422) { setErrors({ ...j, kind: 'validation' }); setData(null); } else if (!res.ok) { setErrors({ kind: 'request', errors: [{ message: j.error }] }); } else { setErrors(null); setData(j); setTab('invites'); }
+      if (res.status === 422) { setErrors({ ...j, kind: 'validation' }); setData(null); } else if (!res.ok) { setErrors({ kind: 'request', errors: [{ message: j.error }] }); } else { setErrors(null); setData(j); if (!keepView) { setTab('invites'); setSelected(null); } }
       return j;
     } finally { setBusy(false); }
   }
@@ -72,7 +85,10 @@ export default function Dashboard() {
   const upload = async (f: File) => {
     const fd = new FormData();
     fd.set('file', f); fd.set('mode', mode);
-    if (mode === 'evaluation') fd.set('launch', 'true');
+    if (mode === 'evaluation') {
+      // Interactive: launch, but keep timers and replies under the user's control (use the row inspector to simulate them).
+      fd.set('launch', 'true'); fd.set('simulate_time', 'false'); fd.set('escalation_policy', 'block_until_resolved');
+    }
     await call('/api/campaigns', { method: 'POST', body: fd });
   };
   const refresh = () => data && call(`/api/campaigns/${data.campaign_id}`);
@@ -81,7 +97,17 @@ export default function Dashboard() {
     await call(`/api/campaigns/${data.campaign_id}/launch`, { method: 'POST', body: JSON.stringify({ confirm_live: true }) });
   };
   const resolve = (invite_id: string, decision: string) =>
-    call(`/api/campaigns/${data.campaign_id}/escalations`, { method: 'POST', body: JSON.stringify({ invite_id, decision }) });
+    call(`/api/campaigns/${data.campaign_id}/escalations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite_id, decision }) }, true);
+  const simulate = (kind: SimKind) => {
+    if (!data || !selInv) return;
+    return call(`/api/campaigns/${data.campaign_id}/replies`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite_id: selInv.invite_id, body: simReplyBody(kind, selInv.max_fee) }) }, true);
+  };
+  const triggerTimer = () => {
+    if (!data || !selInv) return;
+    return call(`/api/campaigns/${data.campaign_id}/tick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ advance_ms: timerAdvanceMs(!!selInv.reminder_sent, data.timing) }) }, true);
+  };
+  const [sampleBusy, setSampleBusy] = useState<SampleKind | null>(null);
+  const getSample = async (k: SampleKind) => { setSampleBusy(k); try { await downloadSample(k); } finally { setSampleBusy(null); } };
   const connectGmail = async () => {
     const res = await fetch('/api/gmail/connect');
     const j = await res.json();
@@ -99,8 +125,12 @@ export default function Dashboard() {
   };
 
   const invs: any[] = data?.invitations ?? [];
+  const selInv = selected ? invs.find((i) => i.invite_id === selected) : undefined;
   const awaiting = invs.filter((i) => AWAITING.includes(i.status)).length;
   const escalated = invs.filter((i) => i.status === 'ESCALATED' || i.status === 'ESCALATION_PENDING').length;
+  const pendingManager = invs.filter((i) => i.status === 'ESCALATION_PENDING').length;
+  const sla = data ? slaSummary({ createdAt: data.created_at, nowMs: now, reportSentAt: data.report_sent_at ?? null, awaitingCreators: awaiting, pendingManager }) : null;
+  const slaTone = { finished: 'bg-[#E8F0EA] text-emerald-900 ring-emerald-900/10', on_track: 'bg-sky-50 text-sky-800 ring-sky-700/10', at_risk: 'bg-amber-50 text-amber-800 ring-amber-700/15', breached: 'bg-rose-50 text-rose-800 ring-rose-700/10' };
   const engineReady = health?.ok === true;
   const gmailPill = mode === 'live' ? (health?.gmail_configured ? 'Gmail Connected' : 'Gmail Not Configured') : 'Simulated';
 
@@ -198,6 +228,18 @@ export default function Dashboard() {
                 <span className="text-xs text-stone-500">.xlsx · Creators + Invitations sheets</span>
                 <input type="file" accept=".xlsx" className="hidden" onChange={(e) => e.target.files?.[0] && upload(e.target.files[0])} />
               </label>
+              <div className="mt-4 rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-4">
+                <div className="text-xs font-semibold uppercase tracking-wide text-stone-500">Sample workbooks for testing</div>
+                <div className="mt-3 flex flex-wrap gap-2">
+                  {(Object.keys(SAMPLES) as SampleKind[]).map((k) => (
+                    <button key={k} type="button" onClick={() => getSample(k)} disabled={sampleBusy === k} title={SAMPLES[k].blurb}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-800 transition hover:border-[#1B4332] hover:bg-[#E8F0EA] disabled:opacity-50">
+                      <Download size={13} className="text-[#1B4332]" />{SAMPLES[k].label}
+                    </button>
+                  ))}
+                </div>
+                <p className="mt-2 text-xs text-stone-500">Download, then upload it above. In Simulated mode an uploaded campaign stays in progress so you can click a row and simulate replies, reminders and manager decisions.</p>
+              </div>
             </div>
 
             <div className={workflow === 'live' ? 'block' : 'hidden'}>
@@ -243,6 +285,18 @@ export default function Dashboard() {
               </div>
             </div>
 
+            {sla && (
+              <div className="flex flex-wrap items-center gap-3 border-b border-stone-200/80 bg-stone-50/60 px-6 py-3">
+                <span title="The 2-hour target covers our processing. Creator replies and manager approvals are dependencies outside our control." className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ring-1 tabular-nums ${slaTone[sla.state]}`}>
+                  <Timer size={13} />SLA · {sla.headline}
+                </span>
+                <span className="text-xs text-stone-500">{sla.note}</span>
+                <button onClick={() => setTab('audit')} className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-medium text-stone-700 ring-1 ring-stone-300/60 hover:bg-stone-100">
+                  <ListChecks size={13} className="text-[#1B4332]" />{data.audit.length} audit events
+                </button>
+              </div>
+            )}
+
             <div className="flex gap-1 border-b border-stone-200/80 px-4 pt-3">
               {([['invites', 'Invitations'], ['outbox', 'Outbox'], ['audit', 'Audit trail']] as [ResultTab, string][]).map(([id, text]) => (
                 <button key={id} onClick={() => setTab(id)} className={`-mb-px rounded-t-lg border-b-2 px-4 py-2 text-sm font-medium transition ${tab === id ? 'border-[#1B4332] text-[#1B4332]' : 'border-transparent text-stone-500 hover:text-stone-800'}`}>{text}</button>
@@ -258,7 +312,7 @@ export default function Dashboard() {
                     </thead>
                     <tbody className="divide-y divide-stone-100">
                       {invs.map((i) => (
-                        <tr key={i.invite_id} className="hover:bg-stone-50/60">
+                        <tr key={i.invite_id} onClick={() => setSelected(i.invite_id)} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(i.invite_id); }} tabIndex={0} aria-label={`Inspect ${i.creator_name}`} className="cursor-pointer hover:bg-stone-50/60 focus:bg-stone-50 focus:outline-none">
                           <td className="px-4 py-3 font-mono text-xs text-stone-600">{i.invite_id}</td>
                           <td className="px-4 py-3 font-medium">{i.creator_name}</td>
                           <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${statusPill(i.status)}`}>{label(i.status)}</span></td>
@@ -268,9 +322,9 @@ export default function Dashboard() {
                           <td className="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
                             {i.status === 'ESCALATION_PENDING' && (
                               <>
-                                <button onClick={() => resolve(i.invite_id, 'APPROVE')} className="rounded-lg bg-[#1B4332] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#14352a]">APPROVE</button>
-                                <button onClick={() => resolve(i.invite_id, 'REJECT')} className="rounded-lg border border-rose-300 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50">REJECT</button>
-                                <button onClick={() => resolve(i.invite_id, 'HANDLE_MANUALLY')} className="rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50">HANDLE_MANUALLY</button>
+                                <button onClick={(e) => { e.stopPropagation(); resolve(i.invite_id, 'APPROVE'); }} className="rounded-lg bg-[#1B4332] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#14352a]">APPROVE</button>
+                                <button onClick={(e) => { e.stopPropagation(); resolve(i.invite_id, 'REJECT'); }} className="rounded-lg border border-rose-300 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50">REJECT</button>
+                                <button onClick={(e) => { e.stopPropagation(); resolve(i.invite_id, 'HANDLE_MANUALLY'); }} className="rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50">HANDLE_MANUALLY</button>
                               </>
                             )}
                           </td>
@@ -284,7 +338,7 @@ export default function Dashboard() {
                   <div className="mb-3 flex items-center justify-between">
                     <div>
                       <h3 className="text-sm font-semibold">Creator outreach summary</h3>
-                      <p className="text-xs text-stone-500">The exact one-line-per-creator report emailed to the manager.</p>
+                      <p className="text-xs text-stone-500">{data.report_sent ? 'The exact one-line-per-creator report emailed to the manager.' : 'Live preview. The report is emailed only once every invitation is final; in-flight rows show their current status.'}</p>
                     </div>
                     <button onClick={copySummary} className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">
                       {copied ? <><Check size={13} className="text-emerald-700" /> Copied</> : <><Copy size={13} /> Copy</>}
@@ -316,6 +370,11 @@ export default function Dashboard() {
           </section>
         )}
       </main>
+
+      {data && selInv && (
+        <InviteDrawer data={data} invite={selInv} statusClass={statusPill(selInv.status)} busy={busy} onClose={() => setSelected(null)}
+          onSimulate={simulate} onTimer={triggerTimer} onResolve={(d) => resolve(selInv.invite_id, d)} />
+      )}
     </div>
   );
 }

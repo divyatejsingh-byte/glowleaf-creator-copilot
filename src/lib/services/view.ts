@@ -23,6 +23,13 @@ export function view(state: CampaignState) {
     total_confirmed_spend: major(c.total_confirmed_spend),
     currency: c.currency,
     report_sent: !!c.report_sent_at,
+    // Additive fields (existing keys are unchanged) used by the dashboard inspector and SLA indicator.
+    created_at: c.created_at,
+    report_sent_at: c.report_sent_at,
+    escalation_policy: c.escalation_policy,
+    timing: { reminder_after_ms: c.timing.reminder_after_ms, no_response_after_reminder_ms: c.timing.no_response_after_reminder_ms },
+    /** One entry per classified creator reply: the structured classifier output that fed the rules engine. */
+    classifications: state.audit.filter((a) => a.action === 'REPLY_CLASSIFIED').map((a) => ({ invite_id: invExt(a.invitation_id), at: a.created_at, note: a.reason, classification: (a.metadata as Record<string, unknown>).classification ?? null })),
     summary_text: buildSummaryText(state),
     summary_email: summaryMsg ? { to: summaryMsg.recipient, subject: summaryMsg.subject, body: summaryMsg.body } : null,
     invitations: [...state.invitations].sort((a, b) => a.position - b.position).map((i) => {
