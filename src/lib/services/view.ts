@@ -28,6 +28,18 @@ export function view(state: CampaignState) {
     report_sent_at: c.report_sent_at,
     escalation_policy: c.escalation_policy,
     timing: { reminder_after_ms: c.timing.reminder_after_ms, no_response_after_reminder_ms: c.timing.no_response_after_reminder_ms },
+    /** Model usage summed from trace metadata stored with each classified reply (zeros for simulated runs). */
+    ai_usage: (() => {
+      const u = { input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_usd: 0, calls: 0 };
+      for (const a of state.audit) {
+        const x = a.action === 'REPLY_CLASSIFIED' ? ((a.metadata as Record<string, unknown>).usage as Partial<typeof u> | undefined) : undefined;
+        if (!x) continue;
+        u.input_tokens += x.input_tokens ?? 0; u.output_tokens += x.output_tokens ?? 0; u.total_tokens += x.total_tokens ?? 0; u.cost_usd += x.cost_usd ?? 0; u.calls += x.calls ?? 0;
+      }
+      return u;
+    })(),
+    /** Emails the guardrails refused to act on in this campaign (sender was not the invited creator). */
+    guardrails: { ignored_sender_mismatch: state.audit.filter((a) => a.action === 'SENDER_MISMATCH' || a.action === 'INBOUND_UNMATCHED').length },
     /** One entry per classified creator reply: the structured classifier output that fed the rules engine. */
     classifications: state.audit.filter((a) => a.action === 'REPLY_CLASSIFIED').map((a) => ({ invite_id: invExt(a.invitation_id), at: a.created_at, note: a.reason, classification: (a.metadata as Record<string, unknown>).classification ?? null })),
     summary_text: buildSummaryText(state),

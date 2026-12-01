@@ -16,6 +16,7 @@ import { DeliveryUncertainError } from '../adapters/email/errors';
 import { templates } from '../engine/templates';
 import { formatMajor, toMinor } from '../money';
 import { storeFor, type Store } from '../store';
+import { takeUsage } from '../observability/langfuse';
 import type { AuditLog, EscalationPolicy, Campaign, CampaignState, Creator, EmailMessage, ExecutionMode, Invitation, InvitationStatus, KillSwitch, TimingConfig } from '../types';
 import { fromJson, type RawInput } from '../engine/parse-input';
 import { isEmail, validateInput, type ValidationResult } from '../engine/validation';
@@ -212,7 +213,8 @@ export class CampaignService {
     if (keywordOptOut(text)) {
       cls = cls ? { ...cls, opt_out_detected: true } : { intent: 'OPT_OUT', requested_fee: null, accepted_fee: null, currency: state.campaign.currency, explicit_acceptance: false, special_requests: [], opt_out_detected: true, clarification_required: false, confidence: 100, explanation: 'Keyword opt-out safety net', evidence_spans: [] };
     }
-    this.audit(state, 'REPLY_CLASSIFIED', 'AI', cls ? `${cls.intent} @${cls.confidence}% (${source})` : 'No valid classification', { classification: cls, message_id: msg.gmail_message_id }, inv.id, now);
+    const usage = takeUsage(state.campaign.id, inv.id); // tokens/cost for this reply (null when no model was called)
+    this.audit(state, 'REPLY_CLASSIFIED', 'AI', cls ? `${cls.intent} @${cls.confidence}% (${source})` : 'No valid classification', { classification: cls, message_id: msg.gmail_message_id, ...(usage ? { usage } : {}) }, inv.id, now);
 
     const decision = decide(inv, creator, cls);
     const before = inv.current_status;

@@ -1,8 +1,13 @@
 'use client';
 
-import { AlertTriangle, Check, CheckCircle2, Copy, Download, FileSpreadsheet, FlaskConical, Hourglass, Leaf, ListChecks, Mail, Octagon, Play, RefreshCw, ShieldCheck, Sparkles, Timer, Upload, Users, Wallet } from 'lucide-react';
+import { AlertTriangle, Check, CheckCircle2, Copy, Download, FileSpreadsheet, FlaskConical, Hourglass, Leaf, ListChecks, Loader2, Mail, Octagon, Play, RefreshCw, ScanLine, ShieldCheck, Sparkles, Timer, Upload, Users, Wallet } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import AnalyticsBar from '@/components/analytics-bar';
+import CampaignHistory from '@/components/campaign-history';
+import CampaignSwitcher, { type CampaignRow } from '@/components/campaign-switcher';
+import CreatorTable from '@/components/creator-table';
 import InviteDrawer from '@/components/invite-drawer';
+import { clock, computeAnalytics } from '@/lib/dashboard-helpers';
 import { downloadSample, SAMPLES, type SampleKind } from '@/lib/sample-workbooks';
 import { simReplyBody, slaSummary, timerAdvanceMs, type SimKind } from '@/lib/ui-helpers';
 
@@ -10,9 +15,11 @@ import { simReplyBody, slaSummary, timerAdvanceMs, type SimKind } from '@/lib/ui
 type View = any;
 type Workflow = 'demo' | 'upload' | 'live';
 type ResultTab = 'invites' | 'outbox' | 'audit';
+interface Stats { ignored_unmatched: number; last_scan_at: string | null }
 
 const FOREST = 'bg-[#1B4332] hover:bg-[#14352a] text-white';
 const CARD = 'rounded-2xl border border-stone-200/80 bg-white shadow-sm';
+const AUTO_SCAN_MS = 30_000;
 
 /** Visual-only status styling. Internal status values are untouched; only the label is humanised. */
 const PILL: Record<string, string> = {
@@ -24,10 +31,6 @@ const PILL: Record<string, string> = {
   NO_RESPONSE: 'bg-slate-100 text-slate-600 ring-slate-500/10',
 };
 const statusPill = (s: string) => PILL[s] ?? 'bg-sky-50 text-sky-800 ring-sky-700/10';
-const label = (s: string) => s.replace(/_/g, ' ');
-const money = (n: number | null | undefined) => (n === null || n === undefined ? '—' : `₹${Number(n).toLocaleString('en-IN')}`);
-
-const AWAITING = ['READY', 'INVITED', 'AWAITING_REPLY', 'NEGOTIATING', 'AWAITING_CLARIFICATION', 'AWAITING_FEE_CONFIRMATION', 'REMINDER_SENT', 'PAUSED'];
 
 function Kpi({ icon: Icon, title, value, hint }: { icon: any; title: string; value: string; hint?: string }) {
   return (
@@ -54,12 +57,25 @@ export default function Dashboard() {
   const [health, setHealth] = useState<any | null>(null);
   const [selected, setSelected] = useState<string | null>(null);
   const [now, setNow] = useState(() => Date.now());
+  // Campaign switcher state: which campaign is open ('all' = history and combined numbers).
+  const [campaigns, setCampaigns] = useState<CampaignRow[]>([]);
+  const [pick, setPick] = useState<'all' | string>('all');
+  const [overview, setOverview] = useState<View[]>([]);
+  const [stats, setStats] = useState<Stats>({ ignored_unmatched: 0, last_scan_at: null });
+  // Scan now / auto-scan.
+  const [lastScan, setLastScan] = useState<number | null>(null);
+  const [scanNote, setScanNote] = useState('');
+  const [scanning, setScanning] = useState(false);
+  const [autoScan, setAutoScan] = useState(false);
+  const scanningRef = useRef(false);
   const summaryRef = useRef<HTMLTextAreaElement>(null);
   // Set the value on the DOM node (not as rendered children) so the report is selectable/copyable but is not duplicated as page text.
-  useEffect(() => { if (summaryRef.current) summaryRef.current.value = data?.summary_text ?? ''; }, [data, tab]);
+  useEffect(() => { if (summaryRef.current) summaryRef.current.value = data?.summary_text ?? ''; }, [data, tab, pick]);
+
+  const single: View | null = pick !== 'all' ? data : null;
 
   // Live clock for the SLA indicator (only ticks while a campaign is open and unfinished).
-  const slaRunning = !!data && !data.report_sent;
+  const slaRunning = !!single && !single.report_sent;
   useEffect(() => {
     if (!slaRunning) return;
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -71,15 +87,45 @@ export default function Dashboard() {
   const loadKs = useCallback(async () => { try { setKs((await (await fetch(`/api/kill-switch?scope=${scope}`)).json()).state); } catch { /* ignore */ } }, [scope]);
   useEffect(() => { void loadKs(); }, [loadKs]);
 
+  // ---- campaign list (existing API), overview (combined views) and scan stats ----
+  const loadList = useCallback(async () => {
+    try {
+      const r = await fetch('/api/campaigns');
+      if (!r.ok) return;
+      const rows: CampaignRow[] = (await r.json()).campaigns ?? [];
+      setCampaigns([...rows].sort((a, b) => b.created_at.localeCompare(a.created_at)));
+    } catch { /* ignore */ }
+  }, []);
+  const loadOverview = useCallback(async () => {
+    try {
+      const r = await fetch('/api/overview?limit=10');
+      if (!r.ok) return;
+      const j = await r.json();
+      setOverview(j.campaigns ?? []);
+      setStats(j.stats ?? { ignored_unmatched: 0, last_scan_at: null });
+    } catch { /* ignore */ }
+  }, []);
+  useEffect(() => { void loadList(); void loadOverview(); }, [loadList, loadOverview]);
+
   async function call(url: string, init?: RequestInit, keepView = false) {
     setBusy(true);
     try {
       const res = await fetch(url, init);
       const j = await res.json();
-      if (res.status === 422) { setErrors({ ...j, kind: 'validation' }); setData(null); } else if (!res.ok) { setErrors({ kind: 'request', errors: [{ message: j.error }] }); } else { setErrors(null); setData(j); if (!keepView) { setTab('invites'); setSelected(null); } }
+      if (res.status === 422) { setErrors({ ...j, kind: 'validation' }); setData(null); } else if (!res.ok) { setErrors({ kind: 'request', errors: [{ message: j.error }] }); } else {
+        setErrors(null); setData(j);
+        if (!keepView) { setTab('invites'); setSelected(null); if (j.campaign_id) setPick(j.campaign_id); void loadList(); void loadOverview(); }
+      }
       return j;
     } finally { setBusy(false); }
   }
+
+  const choose = async (v: 'all' | string) => {
+    setSelected(null); setErrors(null); setTab('invites');
+    if (v === 'all') { setPick('all'); await loadOverview(); return; }
+    setPick(v);
+    try { const r = await fetch(`/api/campaigns/${v}`); if (r.ok) setData(await r.json()); } catch { /* ignore */ }
+  };
 
   const runDemo = () => call('/api/demo', { method: 'POST' });
   const upload = async (f: File) => {
@@ -91,20 +137,20 @@ export default function Dashboard() {
     }
     await call('/api/campaigns', { method: 'POST', body: fd });
   };
-  const refresh = () => data && call(`/api/campaigns/${data.campaign_id}`);
+  const refresh = () => single && call(`/api/campaigns/${single.campaign_id}`, undefined, true);
   const launchLive = async () => {
-    if (!data || !confirm('Send REAL emails to creators via Gmail now?')) return;
-    await call(`/api/campaigns/${data.campaign_id}/launch`, { method: 'POST', body: JSON.stringify({ confirm_live: true }) });
+    if (!single || !confirm('Send REAL emails to creators via Gmail now?')) return;
+    await call(`/api/campaigns/${single.campaign_id}/launch`, { method: 'POST', body: JSON.stringify({ confirm_live: true }) }, true);
   };
   const resolve = (invite_id: string, decision: string) =>
-    call(`/api/campaigns/${data.campaign_id}/escalations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite_id, decision }) }, true);
+    call(`/api/campaigns/${single.campaign_id}/escalations`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite_id, decision }) }, true);
   const simulate = (kind: SimKind) => {
-    if (!data || !selInv) return;
-    return call(`/api/campaigns/${data.campaign_id}/replies`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite_id: selInv.invite_id, body: simReplyBody(kind, selInv.max_fee) }) }, true);
+    if (!single || !selInv) return;
+    return call(`/api/campaigns/${single.campaign_id}/replies`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ invite_id: selInv.invite_id, body: simReplyBody(kind, selInv.max_fee) }) }, true);
   };
   const triggerTimer = () => {
-    if (!data || !selInv) return;
-    return call(`/api/campaigns/${data.campaign_id}/tick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ advance_ms: timerAdvanceMs(!!selInv.reminder_sent, data.timing) }) }, true);
+    if (!single || !selInv) return;
+    return call(`/api/campaigns/${single.campaign_id}/tick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ advance_ms: timerAdvanceMs(!!selInv.reminder_sent, single.timing) }) }, true);
   };
   const [sampleBusy, setSampleBusy] = useState<SampleKind | null>(null);
   const getSample = async (k: SampleKind) => { setSampleBusy(k); try { await downloadSample(k); } finally { setSampleBusy(null); } };
@@ -121,15 +167,51 @@ export default function Dashboard() {
     if (res.ok) setKs((await res.json()).state); else alert('Not authorised or invalid request');
   };
   const copySummary = async () => {
-    try { await navigator.clipboard.writeText(data?.summary_text ?? ''); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* clipboard unavailable */ }
+    try { await navigator.clipboard.writeText(single?.summary_text ?? ''); setCopied(true); setTimeout(() => setCopied(false), 1800); } catch { /* clipboard unavailable */ }
   };
 
-  const invs: any[] = data?.invitations ?? [];
+  // ---- Scan now: checks the inbox (live) or runs the timers (simulated) immediately, then refreshes what is on screen ----
+  const scan = async () => {
+    if (scanningRef.current) return;
+    scanningRef.current = true; setScanning(true);
+    let note = '';
+    try {
+      const gmail = mode === 'live' || (!!single && !single.simulated);
+      if (gmail) {
+        const r = await fetch('/api/gmail/poll', { method: 'POST' });
+        const j = await r.json().catch(() => ({}));
+        note = !r.ok ? (j.error ?? 'Scan failed') : j.errors?.length ? 'Scanned with errors' : j.inbound > 0 ? `${j.inbound} new repl${j.inbound === 1 ? 'y' : 'ies'}` : 'No new replies';
+      } else if (single) {
+        const r = await fetch(`/api/campaigns/${single.campaign_id}/tick`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+        if (r.ok) { setData(await r.json()); note = 'Timers checked'; } else note = 'Scan failed';
+      } else note = 'Nothing open to scan';
+      if (single && gmail) { const r = await fetch(`/api/campaigns/${single.campaign_id}`); if (r.ok) setData(await r.json()); }
+      await Promise.all([loadList(), loadOverview()]);
+    } catch { note = 'Scan failed'; } finally {
+      setScanNote(note); setLastScan(Date.now()); scanningRef.current = false; setScanning(false);
+    }
+  };
+  const scanRef = useRef(scan);
+  scanRef.current = scan;
+
+  useEffect(() => { try { setAutoScan(localStorage.getItem('glow_autoscan') === '1'); } catch { /* ignore */ } }, []);
+  useEffect(() => { try { localStorage.setItem('glow_autoscan', autoScan ? '1' : '0'); } catch { /* ignore */ } }, [autoScan]);
+  useEffect(() => {
+    if (!autoScan) return;
+    const id = setInterval(() => { void scanRef.current(); }, AUTO_SCAN_MS);
+    return () => clearInterval(id);
+  }, [autoScan]);
+
+  const shown: View[] = single ? [single] : pick === 'all' ? overview : [];
+  const an = computeAnalytics(shown);
+  const hasData = shown.length > 0;
+  const ignoredTotal = (pick === 'all' || (single && !single.simulated) ? stats.ignored_unmatched : 0) + an.ignoredMismatch;
+
+  const invs: any[] = single?.invitations ?? [];
   const selInv = selected ? invs.find((i) => i.invite_id === selected) : undefined;
-  const awaiting = invs.filter((i) => AWAITING.includes(i.status)).length;
-  const escalated = invs.filter((i) => i.status === 'ESCALATED' || i.status === 'ESCALATION_PENDING').length;
+  const awaitingCreators = invs.filter((i) => ['READY', 'INVITED', 'AWAITING_REPLY', 'NEGOTIATING', 'AWAITING_CLARIFICATION', 'AWAITING_FEE_CONFIRMATION', 'REMINDER_SENT', 'PAUSED'].includes(i.status)).length;
   const pendingManager = invs.filter((i) => i.status === 'ESCALATION_PENDING').length;
-  const sla = data ? slaSummary({ createdAt: data.created_at, nowMs: now, reportSentAt: data.report_sent_at ?? null, awaitingCreators: awaiting, pendingManager }) : null;
+  const sla = single ? slaSummary({ createdAt: single.created_at, nowMs: now, reportSentAt: single.report_sent_at ?? null, awaitingCreators, pendingManager }) : null;
   const slaTone = { finished: 'bg-[#E8F0EA] text-emerald-900 ring-emerald-900/10', on_track: 'bg-sky-50 text-sky-800 ring-sky-700/10', at_risk: 'bg-amber-50 text-amber-800 ring-amber-700/15', breached: 'bg-rose-50 text-rose-800 ring-rose-700/10' };
   const engineReady = health?.ok === true;
   const gmailPill = mode === 'live' ? (health?.gmail_configured ? 'Gmail Connected' : 'Gmail Not Configured') : 'Simulated';
@@ -144,15 +226,16 @@ export default function Dashboard() {
     <div className="min-h-screen bg-[#FAF9F6] text-[#1C1917]">
       {/* ---- Top navigation ---- */}
       <header className="sticky top-0 z-10 border-b border-stone-200/80 bg-white/90 backdrop-blur">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-6 py-3">
-          <div className="flex items-center gap-3">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-x-4 gap-y-2 px-6 py-3">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="relative flex h-10 w-10 items-center justify-center rounded-xl bg-[#1B4332] text-white">
               <Leaf size={20} /><Sparkles size={11} className="absolute -right-1 -top-1 text-amber-300" />
             </div>
             <div>
               <h1 className="text-lg font-semibold leading-tight tracking-tight">Glowleaf Creator Copilot</h1>
-              <p className="text-xs text-stone-500">Skincare creator outreach · negotiation · reporting</p>
+              <p className="text-xs text-stone-500">Skincare creator outreach, negotiation and reporting</p>
             </div>
+            <CampaignSwitcher campaigns={campaigns} value={pick} onChange={choose} />
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-[#E8F0EA] px-3 py-1 text-xs font-medium text-emerald-900 ring-1 ring-emerald-900/10">
@@ -161,6 +244,16 @@ export default function Dashboard() {
             <span className="inline-flex items-center gap-1.5 rounded-full bg-stone-100 px-3 py-1 text-xs font-medium text-stone-700 ring-1 ring-stone-300/50">
               <Mail size={12} />{gmailPill}
             </span>
+            <div className="flex items-center gap-2 rounded-full border border-stone-300 bg-white py-1 pl-1 pr-3">
+              <button onClick={scan} disabled={scanning} title="Check the inbox now (live) or run the timers (simulated)"
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#1B4332] px-3 py-1 text-xs font-semibold text-white hover:bg-[#14352a] disabled:opacity-60">
+                {scanning ? <Loader2 size={13} className="animate-spin" /> : <ScanLine size={13} />}Scan now
+              </button>
+              <span className="text-[11px] tabular-nums text-stone-500" aria-live="polite">{lastScan ? `Last scanned ${clock(lastScan)}${scanNote ? ` · ${scanNote}` : ''}` : 'Not scanned yet'}</span>
+              <label className="flex cursor-pointer items-center gap-1.5 text-[11px] text-stone-600" title={`Scan every ${AUTO_SCAN_MS / 1000} seconds while this tab is open`}>
+                <input type="checkbox" role="switch" checked={autoScan} onChange={(e) => setAutoScan(e.target.checked)} className="h-3.5 w-3.5 accent-[#1B4332]" />Auto
+              </label>
+            </div>
             <button
               onClick={toggleKs}
               title="Halts every email, reminder and negotiation. Replies received meanwhile are kept."
@@ -182,11 +275,14 @@ export default function Dashboard() {
 
         {/* ---- KPI strip ---- */}
         <section className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4" aria-label="Campaign summary">
-          <Kpi icon={Users} title="Total Invitations" value={data ? String(data.counts.total) : '—'} hint={data ? `${data.counts.declined} declined / opted out` : 'No campaign loaded'} />
-          <Kpi icon={CheckCircle2} title="Confirmed" value={data ? String(data.counts.confirmed) : '—'} hint={data ? `${data.counts.no_response} no response` : undefined} />
-          <Kpi icon={Hourglass} title="Awaiting / Escalated" value={data ? `${awaiting} / ${escalated}` : '—'} hint={data ? 'in flight · needing a manager' : undefined} />
-          <Kpi icon={Wallet} title="Confirmed Spend (₹)" value={data ? Number(data.total_confirmed_spend ?? 0).toLocaleString('en-IN') : '—'} hint={data ? `Standard vs agreed below` : undefined} />
+          <Kpi icon={Users} title="Total Invitations" value={hasData ? String(an.kpis.total) : '—'} hint={hasData ? `${an.kpis.declined} declined / opted out` : 'No campaign loaded'} />
+          <Kpi icon={CheckCircle2} title="Confirmed" value={hasData ? String(an.kpis.confirmed) : '—'} hint={hasData ? `${an.kpis.noResponse} no response` : undefined} />
+          <Kpi icon={Hourglass} title="Awaiting / Escalated" value={hasData ? `${an.kpis.awaiting} / ${an.kpis.escalated}` : '—'} hint={hasData ? 'in flight, needing a manager' : undefined} />
+          <Kpi icon={Wallet} title="Confirmed Spend (₹)" value={hasData ? an.kpis.spend.toLocaleString('en-IN') : '—'} hint={hasData ? 'Standard vs agreed below' : undefined} />
         </section>
+
+        {/* ---- Analytics ---- */}
+        {hasData && <AnalyticsBar a={an} ignored={ignoredTotal} />}
 
         {/* ---- Action & mode bar ---- */}
         <section className={`${CARD} p-6`}>
@@ -212,7 +308,7 @@ export default function Dashboard() {
             <div className={`${workflow === 'demo' ? 'flex' : 'hidden'} flex-wrap items-center justify-between gap-4`}>
               <div>
                 <h2 className="text-base font-semibold">Demo simulation</h2>
-                <p className="mt-1 max-w-xl text-sm text-stone-500">14 fictional creators covering every branch — acceptance, counters, rejection, unclear replies, exclusivity, ad rights, opt-out and silence. No real email is sent.</p>
+                <p className="mt-1 max-w-xl text-sm text-stone-500">14 fictional creators covering every branch: acceptance, counters, rejection, unclear replies, exclusivity, ad rights, opt-out and silence. No real email is sent.</p>
               </div>
               <button disabled={busy} onClick={runDemo} className={`inline-flex items-center gap-2 rounded-xl px-5 py-2.5 text-sm font-semibold shadow-sm transition disabled:opacity-50 ${FOREST}`}>
                 <FlaskConical size={16} /> Run demo
@@ -244,7 +340,7 @@ export default function Dashboard() {
 
             <div className={workflow === 'live' ? 'block' : 'hidden'}>
               <h2 className="flex items-center gap-2 text-base font-semibold"><ShieldCheck size={16} className="text-[#1B4332]" /> Gmail connection</h2>
-              <p className="mt-1 max-w-2xl text-sm text-stone-500">Grant send and read-only access once. Choose <b>Live Gmail</b> in the Mode menu, then upload a workbook on the Upload tab. Live campaigns still need an explicit launch confirmation before any real email is sent.</p>
+              <p className="mt-1 max-w-2xl text-sm text-stone-500">Grant send and read-only access once. Choose <b>Live Gmail</b> in the Mode menu, then upload a workbook on the Upload tab. Live campaigns still need an explicit launch confirmation before any real email is sent. Use <b>Scan now</b> or turn on <b>Auto</b> in the top bar to pick up replies without waiting for the daily job.</p>
               <button onClick={connectGmail} className={`mt-4 inline-flex items-center gap-2 rounded-xl px-4 py-2 text-sm font-semibold shadow-sm ${FOREST}`}><Mail size={15} /> Connect Gmail</button>
             </div>
           </div>
@@ -263,8 +359,19 @@ export default function Dashboard() {
           </section>
         )}
 
-        {/* ---- Results ---- */}
-        {!data && !errors && (
+        {/* ---- All campaigns: history ---- */}
+        {pick === 'all' && !errors && overview.length > 0 && (
+          <section className={`${CARD} overflow-hidden`}>
+            <div className="border-b border-stone-200/80 px-6 py-4">
+              <h2 className="text-lg font-semibold">All campaigns</h2>
+              <p className="text-xs text-stone-500">The {overview.length} most recent runs, live and simulated. The numbers above are combined. Click a row to open it.</p>
+            </div>
+            <CampaignHistory views={overview} onOpen={choose} />
+          </section>
+        )}
+
+        {/* ---- Empty state ---- */}
+        {!single && !errors && overview.length === 0 && (
           <section className={`${CARD} flex flex-col items-center gap-2 px-6 py-16 text-center`}>
             <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-[#E8F0EA] text-[#1B4332]"><Leaf size={22} /></div>
             <h2 className="text-base font-semibold">No campaign yet</h2>
@@ -272,16 +379,17 @@ export default function Dashboard() {
           </section>
         )}
 
-        {data && (
+        {/* ---- One campaign ---- */}
+        {single && (
           <section className={`${CARD} overflow-hidden`}>
             <div className="flex flex-wrap items-center gap-3 border-b border-stone-200/80 px-6 py-4">
-              <h2 className="text-lg font-semibold">{data.campaign_name}</h2>
-              <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${data.simulated ? 'bg-sky-50 text-sky-800 ring-sky-700/10' : 'bg-rose-50 text-rose-800 ring-rose-700/10'}`}>{data.simulated ? `SIMULATED (${data.execution_mode})` : 'LIVE'}</span>
-              <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-300/50">{data.status}</span>
-              {data.report_sent && <span className="inline-flex items-center gap-1 text-xs text-emerald-800"><CheckCircle2 size={14} /> Report sent</span>}
+              <h2 className="text-lg font-semibold">{single.campaign_name}</h2>
+              <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${single.simulated ? 'bg-sky-50 text-sky-800 ring-sky-700/10' : 'bg-rose-50 text-rose-800 ring-rose-700/10'}`}>{single.simulated ? `SIMULATED (${single.execution_mode})` : 'LIVE'}</span>
+              <span className="rounded-full bg-stone-100 px-2.5 py-0.5 text-xs font-semibold text-stone-700 ring-1 ring-stone-300/50">{single.status}</span>
+              {single.report_sent && <span className="inline-flex items-center gap-1 text-xs text-emerald-800"><CheckCircle2 size={14} /> Report sent</span>}
               <div className="ml-auto flex items-center gap-2">
                 <button onClick={refresh} className="inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-sm text-stone-600 hover:bg-stone-100"><RefreshCw size={14} /> Refresh</button>
-                {data.status === 'READY' && <button onClick={launchLive} className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-semibold ${FOREST}`}><Play size={14} /> Launch</button>}
+                {single.status === 'READY' && <button onClick={launchLive} className={`inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-sm font-semibold ${FOREST}`}><Play size={14} /> Launch</button>}
               </div>
             </div>
 
@@ -292,7 +400,7 @@ export default function Dashboard() {
                 </span>
                 <span className="text-xs text-stone-500">{sla.note}</span>
                 <button onClick={() => setTab('audit')} className="ml-auto inline-flex items-center gap-1.5 rounded-full bg-white px-3 py-1 text-xs font-medium text-stone-700 ring-1 ring-stone-300/60 hover:bg-stone-100">
-                  <ListChecks size={13} className="text-[#1B4332]" />{data.audit.length} audit events
+                  <ListChecks size={13} className="text-[#1B4332]" />{single.audit.length} audit events
                 </button>
               </div>
             )}
@@ -305,40 +413,13 @@ export default function Dashboard() {
 
             {tab === 'invites' && (
               <div className="space-y-6 p-6">
-                <div className="overflow-x-auto rounded-xl border border-stone-200/80">
-                  <table className="w-full text-left text-sm">
-                    <thead className="bg-stone-50 text-xs uppercase tracking-wide text-stone-500">
-                      <tr>{['Invite', 'Creator', 'Status', 'Standard', 'Max', 'Agreed', ''].map((h, i) => <th key={h + i} className={`px-4 py-3 font-medium ${i >= 3 && i <= 5 ? 'text-right' : ''}`}>{h}</th>)}</tr>
-                    </thead>
-                    <tbody className="divide-y divide-stone-100">
-                      {invs.map((i) => (
-                        <tr key={i.invite_id} onClick={() => setSelected(i.invite_id)} onKeyDown={(e) => { if (e.key === 'Enter') setSelected(i.invite_id); }} tabIndex={0} aria-label={`Inspect ${i.creator_name}`} className="cursor-pointer hover:bg-stone-50/60 focus:bg-stone-50 focus:outline-none">
-                          <td className="px-4 py-3 font-mono text-xs text-stone-600">{i.invite_id}</td>
-                          <td className="px-4 py-3 font-medium">{i.creator_name}</td>
-                          <td className="px-4 py-3"><span className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-semibold ring-1 ${statusPill(i.status)}`}>{label(i.status)}</span></td>
-                          <td className="px-4 py-3 text-right tabular-nums text-stone-600">{money(i.standard_fee)}</td>
-                          <td className="px-4 py-3 text-right tabular-nums text-stone-600">{money(i.max_fee)}</td>
-                          <td className={`px-4 py-3 text-right tabular-nums ${i.final_agreed_fee ? 'font-semibold text-emerald-900' : 'text-stone-400'}`}>{money(i.final_agreed_fee)}</td>
-                          <td className="space-x-1.5 whitespace-nowrap px-4 py-3 text-right">
-                            {i.status === 'ESCALATION_PENDING' && (
-                              <>
-                                <button onClick={(e) => { e.stopPropagation(); resolve(i.invite_id, 'APPROVE'); }} className="rounded-lg bg-[#1B4332] px-2.5 py-1 text-xs font-medium text-white hover:bg-[#14352a]">APPROVE</button>
-                                <button onClick={(e) => { e.stopPropagation(); resolve(i.invite_id, 'REJECT'); }} className="rounded-lg border border-rose-300 px-2.5 py-1 text-xs font-medium text-rose-700 hover:bg-rose-50">REJECT</button>
-                                <button onClick={(e) => { e.stopPropagation(); resolve(i.invite_id, 'HANDLE_MANUALLY'); }} className="rounded-lg border border-stone-300 px-2.5 py-1 text-xs font-medium text-stone-700 hover:bg-stone-50">HANDLE_MANUALLY</button>
-                              </>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                <CreatorTable invs={invs} selected={selected} statusClass={statusPill} onSelect={setSelected} onResolve={resolve} keyboard={tab === 'invites'} />
 
                 <div className="rounded-xl border border-stone-200/80 bg-[#FAF9F6] p-5">
                   <div className="mb-3 flex items-center justify-between">
                     <div>
                       <h3 className="text-sm font-semibold">Creator outreach summary</h3>
-                      <p className="text-xs text-stone-500">{data.report_sent ? 'The exact one-line-per-creator report emailed to the manager.' : 'Live preview. The report is emailed only once every invitation is final; in-flight rows show their current status.'}</p>
+                      <p className="text-xs text-stone-500">{single.report_sent ? 'The exact one-line-per-creator report emailed to the manager.' : 'Live preview. The report is emailed only once every invitation is final; in-flight rows show their current status.'}</p>
                     </div>
                     <button onClick={copySummary} className="inline-flex items-center gap-1.5 rounded-lg border border-stone-300 bg-white px-3 py-1.5 text-xs font-medium text-stone-700 hover:bg-stone-50">
                       {copied ? <><Check size={13} className="text-emerald-700" /> Copied</> : <><Copy size={13} /> Copy</>}
@@ -352,27 +433,27 @@ export default function Dashboard() {
 
             {tab === 'outbox' && (
               <div className="space-y-2 p-6">
-                {data.outbox.map((m: any, i: number) => (
+                {single.outbox.map((m: any, i: number) => (
                   <details key={i} className="rounded-xl border border-stone-200/80 bg-white p-4 text-sm open:bg-stone-50/50">
                     <summary className="cursor-pointer"><b>{m.subject}</b> → {m.to} <span className="text-xs text-stone-500">({m.kind})</span></summary>
                     <pre className="mt-3 whitespace-pre-wrap font-mono text-xs leading-relaxed text-stone-700">{m.body}</pre>
                   </details>
                 ))}
-                {data.summary_email && <pre className="whitespace-pre-wrap rounded-xl border border-emerald-900/10 bg-[#E8F0EA] p-4 font-mono text-xs leading-relaxed text-emerald-950">{`Subject: ${data.summary_email.subject}\n\n${data.summary_email.body}`}</pre>}
+                {single.summary_email && <pre className="whitespace-pre-wrap rounded-xl border border-emerald-900/10 bg-[#E8F0EA] p-4 font-mono text-xs leading-relaxed text-emerald-950">{`Subject: ${single.summary_email.subject}\n\n${single.summary_email.body}`}</pre>}
               </div>
             )}
 
             {tab === 'audit' && (
               <ol className="space-y-1 p-6 font-mono text-xs leading-relaxed text-stone-700">
-                {data.audit.map((a: any, i: number) => <li key={i}><span className="text-stone-400">{a.at.slice(11, 19)}</span> [{a.actor}] {a.invite_id ?? '-'} <span className="font-semibold text-[#1B4332]">{a.action}</span>: {a.reason}</li>)}
+                {single.audit.map((a: any, i: number) => <li key={i}><span className="text-stone-400">{a.at.slice(11, 19)}</span> [{a.actor}] {a.invite_id ?? '-'} <span className="font-semibold text-[#1B4332]">{a.action}</span>: {a.reason}</li>)}
               </ol>
             )}
           </section>
         )}
       </main>
 
-      {data && selInv && (
-        <InviteDrawer data={data} invite={selInv} statusClass={statusPill(selInv.status)} busy={busy} onClose={() => setSelected(null)}
+      {single && selInv && (
+        <InviteDrawer data={single} invite={selInv} statusClass={statusPill(selInv.status)} busy={busy} onClose={() => setSelected(null)}
           onSimulate={simulate} onTimer={triggerTimer} onResolve={(d) => resolve(selInv.invite_id, d)} />
       )}
     </div>

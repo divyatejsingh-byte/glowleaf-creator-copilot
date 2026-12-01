@@ -49,7 +49,32 @@ const b = (key: string, v: boolean): Attr => ({ key, value: { boolValue: v } });
 
 const pending = new Set<Promise<unknown>>();
 
+/** In-process tally of model usage per (campaign, invitation), drained by the service into audit metadata. */
+export interface UsageTally { input_tokens: number; output_tokens: number; total_tokens: number; cost_usd: number; calls: number }
+const tally = new Map<string, UsageTally>();
+const tallyKey = (campaignId: string, invitationId?: string) => `${campaignId}:${invitationId ?? ''}`;
+
+function addUsage(g: GenerationRecord) {
+  const k = tallyKey(g.campaignId, g.invitationId);
+  const t = tally.get(k) ?? { input_tokens: 0, output_tokens: 0, total_tokens: 0, cost_usd: 0, calls: 0 };
+  t.input_tokens += g.inputTokens ?? 0;
+  t.output_tokens += g.outputTokens ?? 0;
+  t.total_tokens = t.input_tokens + t.output_tokens;
+  t.cost_usd += estimateCostUsd(g.inputTokens ?? 0, g.outputTokens ?? 0);
+  t.calls += 1;
+  tally.set(k, t);
+}
+
+/** Returns and clears the usage recorded since the last call for this campaign and invitation; null if no model call happened. */
+export function takeUsage(campaignId: string, invitationId?: string): UsageTally | null {
+  const k = tallyKey(campaignId, invitationId);
+  const t = tally.get(k) ?? null;
+  tally.delete(k);
+  return t;
+}
+
 export function recordGeneration(g: GenerationRecord): string | null {
+  try { addUsage(g); } catch { /* never block */ }
   try {
     const c = cfg();
     if (!c) return null;
